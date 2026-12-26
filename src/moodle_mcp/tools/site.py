@@ -9,6 +9,19 @@ from moodle_mcp.errors import MoodleError, WriteBlockedError
 from moodle_mcp.policy import is_read_function
 from moodle_mcp.registry import Registrar
 
+# Result fields that hold credentials (compared in lower case). The model never needs their values.
+SECRET_KEYS = frozenset({"userprivateaccesskey", "privatetoken", "token"})
+REDACTED = "[redacted]"
+
+
+def redact_secrets(value: Any) -> Any:
+    """Copy a decoded JSON value, replacing the values of credential fields."""
+    if isinstance(value, dict):
+        return {k: REDACTED if v and str(k).lower() in SECRET_KEYS else redact_secrets(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [redact_secrets(item) for item in value]
+    return value
+
 
 def register(reg: Registrar, client: MoodleClient) -> None:
     settings = client.settings
@@ -83,9 +96,10 @@ def register(reg: Registrar, client: MoodleClient) -> None:
         moodle_list_functions first. The function's parameters are documented at
         <site>/admin/webservice/documentation.php and in Moodle's developer docs.
         Treat it as able to change data: it may run writes unless the server is read-only.
+        Access keys and tokens in the result are replaced with "[redacted]".
         """
         if function not in await client.available_functions():
             raise MoodleError("not available to this login (see moodle_list_functions)", function=function)
         if settings.read_only and not is_read_function(function):
             raise WriteBlockedError(f"{function} looks like a write and the server is read-only (MOODLE_READ_ONLY)")
-        return {"function": function, "result": await client.call(function, params or {})}
+        return {"function": function, "result": redact_secrets(await client.call(function, params or {}))}

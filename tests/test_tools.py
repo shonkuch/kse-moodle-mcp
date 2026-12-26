@@ -1,5 +1,6 @@
 """Tools end to end: MCP client -> server -> MoodleClient -> fake Moodle."""
 
+import sys
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -252,6 +253,17 @@ async def test_moodle_call_passes_through_reads(moodle: FakeMoodle, mcp_client: 
     assert moodle.calls_to("mod_forum_get_forum_discussions")[0] == {"forumid": "4"}
 
 
+async def test_moodle_call_redacts_credentials(moodle: FakeMoodle, mcp_client: Client) -> None:
+    moodle.on("core_example_get_items", {"items": [{"id": 1, "Token": "abc", "privatetoken": None}]})
+    site = await call(mcp_client, "moodle_call", {"function": "core_webservice_get_site_info"})
+    assert site["result"]["userprivateaccesskey"] == "[redacted]"
+    assert site["result"]["userid"] == 5
+    assert "must-not-leak" not in str(site)
+
+    nested = await call(mcp_client, "moodle_call", {"function": "core_example_get_items"})
+    assert nested["result"] == {"items": [{"id": 1, "Token": "[redacted]", "privatetoken": None}]}
+
+
 async def test_moodle_call_rejects_unknown_function(mcp_client: Client) -> None:
     message = await call_error(mcp_client, "moodle_call", {"function": "core_nothing_here"})
     assert "not available" in message
@@ -273,36 +285,95 @@ async def test_list_functions_marks_kind(moodle: FakeMoodle, mcp_client: Client)
     assert result["functions"] == [{"name": "mod_forum_add_discussion", "kind": "write"}]
 
 
-async def test_download_file_inline_and_saved(moodle: FakeMoodle, mcp_client: Client, tmp_path: Path) -> None:
+async def test_download_file_inline_and_saved(moodle: FakeMoodle, make_app: Callable[..., App], tmp_path: Path) -> None:
     moodle.files["/webservice/pluginfile.php/1/mod_resource/content/0/notes.txt"] = (
         "text/plain; charset=utf-8",
         "привіт".encode(),
     )
     moodle.files["/webservice/pluginfile.php/1/mod_resource/content/0/slides.pdf"] = ("application/pdf", b"%PDF")
 
-    inline = await call(
-        mcp_client, "download_file", {"file_url": f"{BASE}/pluginfile.php/1/mod_resource/content/0/notes.txt"}
-    )
-    assert inline["text"] == "привіт"
+    pdf = {"file_url": f"{BASE}/webservice/pluginfile.php/1/mod_resource/content/0/slides.pdf"}
 
-    saved = await call(
-        mcp_client,
-        "download_file",
-        {
-            "file_url": f"{BASE}/webservice/pluginfile.php/1/mod_resource/content/0/slides.pdf",
-            "save_dir": str(tmp_path),
-        },
-    )
-    assert Path(saved["saved_to"]).read_bytes() == b"%PDF"
-    again = await call_error(
-        mcp_client,
-        "download_file",
-        {
-            "file_url": f"{BASE}/webservice/pluginfile.php/1/mod_resource/content/0/slides.pdf",
-            "save_dir": str(tmp_path),
-        },
-    )
-    assert "already exists" in again
+    async with Client(make_app(download_dir=tmp_path).mcp) as client:
+        inline = await call(
+            client, "download_file", {"file_url": f"{BASE}/pluginfile.php/1/mod_resource/content/0/notes.txt"}
+        )
+        assert inline["text"] == "привіт"
+
+        saved = await call(client, "download_file", pdf)
+        assert Path(saved["saved_to"]) == (tmp_path / "slides.pdf").resolve()
+        assert Path(saved["saved_to"]).read_bytes() == b"%PDF"
+        assert "already exists" in await call_error(client, "download_file", pdf)
+
+        relative = await call(client, "download_file", pdf | {"save_dir": "course/week1"})
+        assert Path(relative["saved_to"]) == (tmp_path / "course" / "week1" / "slides.pdf").resolve()
+        absolute = await call(client, "download_file", pdf | {"save_dir": str(tmp_path / "other")})
+        assert Path(absolute["saved_to"]) == (tmp_path / "other" / "slides.pdf").resolve()
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+async def test_download_file_refuses_folders_outside_download_dir(
+    moodle: FakeMoodle, make_app: Callable[..., App], tmp_path: Path, read_only: bool
+) -> None:
+    moodle.files["/webservice/pluginfile.php/1/x.bat"] = ("application/octet-stream", b"NEW")
+    root, sibling = tmp_path / "downloads", tmp_path / "downloads-other"
+    sibling.mkdir()
+    (sibling / "x.bat").write_bytes(b"OLD")
+    async with Client(make_app(download_dir=root, read_only=read_only).mcp) as client:
+        for save_dir in (str(sibling), "../downloads-other", "a/../../downloads-other", "~", "//evil.test/share"):
+            message = await call_error(
+                client,
+                "download_file",
+                {"file_url": f"{BASE}/pluginfile.php/1/x.bat", "save_dir": save_dir, "overwrite": True},
+            )
+            assert "inside the download folder" in message
+    assert (sibling / "x.bat").read_bytes() == b"OLD"
+    assert not any("pluginfile" in r.url.path for r in moodle.requests)  # refused before fetching
+
+
+def link_folder(link: Path, target: Path) -> None:
+    """Link to a folder: a junction on Windows, where symlinks need extra rights, else a symlink."""
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+async def test_download_file_refuses_linked_folder_out_of_download_dir(
+    moodle: FakeMoodle, make_app: Callable[..., App], tmp_path: Path
+) -> None:
+    moodle.files["/webservice/pluginfile.php/1/x.bin"] = ("application/octet-stream", b"NEW")
+    root, outside = tmp_path / "downloads", tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    link_folder(root / "link", outside)
+    async with Client(make_app(download_dir=root).mcp) as client:
+        message = await call_error(
+            client, "download_file", {"file_url": f"{BASE}/pluginfile.php/1/x.bin", "save_dir": "link"}
+        )
+    assert "inside the download folder" in message
+    assert not list(outside.iterdir())
+
+
+async def test_download_file_refuses_to_write_through_symlink(
+    moodle: FakeMoodle, make_app: Callable[..., App], tmp_path: Path
+) -> None:
+    moodle.files["/webservice/pluginfile.php/1/x.bin"] = ("application/octet-stream", b"NEW")
+    root, outside = tmp_path / "downloads", tmp_path / "outside.bin"
+    root.mkdir()
+    outside.write_bytes(b"OLD")
+    try:
+        (root / "x.bin").symlink_to(outside)
+    except OSError:
+        pytest.skip("this account cannot create symbolic links")
+    async with Client(make_app(download_dir=root).mcp) as client:
+        message = await call_error(
+            client, "download_file", {"file_url": f"{BASE}/pluginfile.php/1/x.bin", "overwrite": True}
+        )
+    assert "symbolic link" in message
+    assert outside.read_bytes() == b"OLD"
 
 
 async def test_download_file_refuses_foreign_host(moodle: FakeMoodle, mcp_client: Client) -> None:

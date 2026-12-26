@@ -5,8 +5,10 @@ Code, any MCP client) read and write a Moodle site through Moodle's REST web ser
 with your own Moodle **username and password**.
 
 Built and tested against Kyiv School of Economics' Moodle (`teaching.kse.org.ua`, Moodle 4.2.1+,
-`moodle_mobile_app` service); it works with any Moodle 4.x site that has mobile web services
-enabled. 
+`moodle_mobile_app` service). It should work with other Moodle 4.x sites that have mobile web
+services enabled, but those are untested.
+
+This is an unofficial project, not affiliated with or endorsed by Kyiv School of Economics or Moodle.
 
 - **32 tools**: courses and contents, assignments (submit as a student, grade as a teacher), grades,
   calendar, completion, file downloads, plus a generic `moodle_call` for the other ~400 functions.
@@ -17,6 +19,18 @@ enabled.
 - Python 3.13, [uv](https://docs.astral.sh/uv/), official MCP Python SDK 2.x, async `httpx`, stdio transport.
 
 ## Quick start
+
+You need [git](https://git-scm.com/downloads) and
+[uv](https://docs.astral.sh/uv/getting-started/installation/) 0.9 or newer. uv installs Python 3.13
+itself if you don't have it.
+
+```bash
+git clone https://github.com/shonkuch/kse-moodle-mcp.git
+```
+
+```bash
+cd kse-moodle-mcp
+```
 
 ```bash
 uv sync
@@ -77,7 +91,7 @@ Settings come from environment variables or `.env` (`--env-file PATH` to use ano
 | `MOODLE_TIMEOUT` | `30` | HTTP timeout in seconds |
 | `MOODLE_VERIFY_TLS` | `true` | Verify the site's TLS certificate |
 | `MOODLE_ALLOW_HTTP` | `false` | Permit a plain `http://` URL (sends the password unencrypted) |
-| `MOODLE_DOWNLOAD_DIR` | `~/Downloads/moodle-mcp` | Where `download_file` saves non-text files |
+| `MOODLE_DOWNLOAD_DIR` | `~/Downloads/moodle-mcp` | Folder `download_file` saves into; it cannot write anywhere else |
 | `MOODLE_MAX_DOWNLOAD_MB` | `50` | Largest file `download_file` (and re-uploads) will fetch |
 | `MOODLE_USER_AGENT` | `moodle-mcp/<version>` | Sent on every request; KSE's site rejects Python's default |
 
@@ -109,6 +123,12 @@ time, and empty fields are dropped. Tools that take times accept ISO 8601.
 - The token stays in memory. Downloads send it in the POST body, so it never shows up in a URL or
   a log line. `download_file` only fetches URLs on the configured site, so the token cannot be
   sent elsewhere.
+- `download_file` stays available in read-only mode, so it saves only inside `MOODLE_DOWNLOAD_DIR`
+  (or its subfolders), and replaces an existing file there only with `overwrite=true`.
+- `save_submission` can upload **any local file the server's user can read**: the model names the
+  path. Check the file paths before approving that call, or run read-only, which removes the tool.
+- `moodle_call` returns raw results, but replaces the values of `token`, `privatetoken` and
+  `userprivateaccesskey` fields with `[redacted]`.
 - Every tool acts as you, with your Moodle permissions; teacher tools only work in courses where
   you have those rights.
 - Write tools are annotated so MCP clients can ask for confirmation. The server's instructions
@@ -154,3 +174,7 @@ uv run python -m moodle_mcp.docgen
   test against the site in `.env` (the server is built read-only, so no write tool exists).
 - `docgen` rewrites `docs/tools.md`, and a test fails if it is stale.
 - How the code fits together, and how to add a tool: [docs/architecture.md](docs/architecture.md).
+
+## License
+
+[MIT](LICENSE)

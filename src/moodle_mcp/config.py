@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     allow_http: bool = Field(default=False, description="Allow a plain http:// site URL (credentials sent in clear)")
     download_dir: Path = Field(
         default_factory=lambda: Path.home() / "Downloads" / "moodle-mcp",
-        description="Default folder for download_file",
+        description="Folder download_file saves into; it cannot write outside it",
     )
     max_download_mb: int = Field(default=50, gt=0, description="Largest file download_file will fetch")
     user_agent: str = Field(

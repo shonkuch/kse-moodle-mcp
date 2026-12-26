@@ -96,6 +96,12 @@ a description, and constraints, for every argument. Docstrings become tool descr
   `webservice/pluginfile.php`, so downloads never put it in a URL, where httpx's INFO logging
   or proxies could record it. `resolve_file_url()` refuses any host other than the configured
   site.
+- **Downloads stay in one folder.** `download_file` is a read tool, so clients may run it without
+  asking. `save_dir` is therefore confined to `MOODLE_DOWNLOAD_DIR`: `_resolve_folder()` checks the
+  path before anything is fetched, and again with symlinks resolved.
+- **Credentials are redacted from raw results.** `moodle_call` passes results through
+  `redact_secrets()`, because e.g. `core_webservice_get_site_info` includes the user's private
+  access key.
 - **Custom User-Agent.** The KSE site answers Python's default `Python-urllib` UA with HTTP 403.
 - **Lazy login.** The server starts without contacting Moodle, so a client can list tools
   offline, and a bad password shows up as a clear tool error instead of a server that won't

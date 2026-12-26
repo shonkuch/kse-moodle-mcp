@@ -99,6 +99,7 @@ Use it only when no dedicated tool fits. Check the name and kind with
 moodle_list_functions first. The function's parameters are documented at
 <site>/admin/webservice/documentation.php and in Moodle's developer docs.
 Treat it as able to change data: it may run writes unless the server is read-only.
+Access keys and tokens in the result are replaced with "[redacted]".
 
 Moodle functions: none (file endpoint)
 
@@ -590,7 +591,8 @@ Annotations: readOnlyHint=false, destructiveHint=false, idempotentHint=true
 
 Fetch a course or submission file. Small text files come back inline; others are saved to disk.
 
-Only URLs on the configured Moodle site are accepted. This changes nothing in Moodle.
+Only URLs on the configured Moodle site are accepted, and files are only saved inside the
+download folder. This changes nothing in Moodle.
 
 Moodle functions: none (file endpoint)
 
@@ -599,5 +601,5 @@ Annotations: readOnlyHint=true
 | Parameter | Type | Required | Default | Description |
 |---|---|---|---|---|
 | `file_url` | string | yes |  | A Moodle file URL (`url` of a file entry, …/pluginfile.php/…) from another tool. |
-| `save_dir` | string \| null | no | `null` | Folder on this machine to save into. Default: small text inline, else MOODLE_DOWNLOAD_DIR. |
+| `save_dir` | string \| null | no | `null` | Subfolder of the download folder (MOODLE_DOWNLOAD_DIR) to save into; paths outside it are refused. Default: small text inline, else the download folder itself. |
 | `overwrite` | boolean | no | `false` | Replace a file of the same name in save_dir. |
